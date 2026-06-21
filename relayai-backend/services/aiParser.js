@@ -17,8 +17,9 @@ async function parseConversation(messages, rawText) {
     try {
       console.log('[RelayAI] Attempt ' + attempt + ' of ' + MAX_RETRIES);
 
+      var modelName = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
       var model = genAI.getGenerativeModel({
-        model: 'gemini-2.5-flash',
+        model: modelName,
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 0.1,
@@ -31,8 +32,14 @@ async function parseConversation(messages, rawText) {
       var response = await result.response;
       var text = response.text();
 
-      // Strip any accidental markdown fences
-      text = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+      // Robust JSON extraction: capture content between the first '{' and the last '}'
+      var jsonStart = text.indexOf('{');
+      var jsonEnd = text.lastIndexOf('}');
+      if (jsonStart !== -1 && jsonEnd !== -1) {
+        text = text.substring(jsonStart, jsonEnd + 1);
+      } else {
+        text = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+      }
 
       var manifest = JSON.parse(text);
 

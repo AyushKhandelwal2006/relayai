@@ -8,4 +8,4 @@ app.use(cors({ origin: '*', methods: ['POST', 'GET'] }));
 app.use(express.json({ limit: '2mb' }));
 app.use('/api', contextRoutes);
 app.get('/health', (req, res) => res.json({ status: 'ok', version: '1.0' }));
-app.listen(PORT, () => console.log('[RelayAI] Server running on http://localhost:' + PORT));
+app.listen(PORT, '0.0.0.0', () => console.log('[RelayAI] Server running on http://localhost:' + PORT));

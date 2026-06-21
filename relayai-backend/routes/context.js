@@ -7,6 +7,17 @@ var requestLog = {};
 var RATE_LIMIT  = 10;   // max requests
 var RATE_WINDOW = 60000; // per 60 seconds
 
+// Periodic cleanup of inactive IPs every 5 minutes to prevent memory leak
+setInterval(function() {
+  var now = Date.now();
+  for (var ip in requestLog) {
+    requestLog[ip] = requestLog[ip].filter(function(t) { return now - t < RATE_WINDOW; });
+    if (requestLog[ip].length === 0) {
+      delete requestLog[ip];
+    }
+  }
+}, 300000);
+
 function isRateLimited(ip) {
   var now = Date.now();
   if (!requestLog[ip]) requestLog[ip] = [];

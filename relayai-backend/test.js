@@ -46,6 +46,6 @@ const req = http.request(options, (res) => {
   });
 });
 
-req.on('error', (err) => console.error('Error:', err.message));
+req.on('error', (err) => console.error('Error:', err));
 req.write(body);
 req.end();

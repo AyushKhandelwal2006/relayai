@@ -1,5 +1,5 @@
-const MAX_CHARS_PER_MESSAGE = 1500;
-const MAX_TOTAL_MESSAGES = 60;
+const MAX_CHARS_PER_MESSAGE = 8000;
+const MAX_TOTAL_MESSAGES = 100;
 
 function truncateMessage(text, max) {
   if (!text) return "";
@@ -10,8 +10,8 @@ function truncateMessage(text, max) {
 function buildParserPrompt(messages) {
   var msgs = messages;
   if (msgs.length > MAX_TOTAL_MESSAGES) {
-    var first = msgs.slice(0, 10);
-    var last = msgs.slice(-(MAX_TOTAL_MESSAGES - 10));
+    var first = msgs.slice(0, 15);
+    var last = msgs.slice(-(MAX_TOTAL_MESSAGES - 15));
     msgs = first.concat([{ role: "system", text: "... [" + (messages.length - MAX_TOTAL_MESSAGES) + " messages omitted] ...", codeBlocks: [] }], last);
   }
 
@@ -19,7 +19,7 @@ function buildParserPrompt(messages) {
     var codeSection = "";
     if (m.codeBlocks && m.codeBlocks.length) {
       codeSection = "\nCODE BLOCKS:\n" + m.codeBlocks.map(function(b) {
-        return "```" + b.language + "\n" + truncateMessage(b.code, 1000) + "\n```";
+        return "```" + b.language + "\n" + truncateMessage(b.code, 6000) + "\n```";
       }).join("\n");
     }
     return "[" + (m.role || "user").toUpperCase() + "]:\n" + truncateMessage(m.text, MAX_CHARS_PER_MESSAGE) + codeSection;
