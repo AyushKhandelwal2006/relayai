@@ -1,10 +1,19 @@
 importScripts('prompt-builder.js', 'providers.js', 'relayai-backend/shared/summarizer.js');
 
-// config.js is gitignored because it holds the token, so it can be missing.
-try {
-  importScripts('config.js');
-} catch (err) {
-  console.error('[RelayAI] Could not load config.js:', err);
+// Reads our server's address and token from config.js. Returns null when there is no token:
+// public releases leave the file out, and people use their own API key.
+// It is read as text because importScripts() on a missing file puts an error on the extension's card.
+async function getServer() {
+  var text = await fetch(chrome.runtime.getURL('config.js')).then(function(res) {
+    return res.ok ? res.text() : '';
+  }).catch(function() { return ''; });
+
+  function valueOf(name) {
+    var match = text.match(new RegExp('(?:^|[{,])\\s*' + name + '\\s*:\\s*[\'"]([^\'"]+)', 'm'));
+    return match ? match[1] : '';
+  }
+  var server = { url: valueOf('backendUrl').replace(/\/$/, ''), token: valueOf('token') };
+  return server.url && server.token ? server : null;
 }
 
 // By default, content scripts on the AI sites could read the user's API key from storage.
@@ -53,6 +62,11 @@ chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
     return true;
   }
 
+  if (message.action === 'HAS_SERVER') {
+    getServer().then(function(server) { sendResponse(server !== null); });
+    return true;
+  }
+
   if (message.action === 'WAKE_SERVER') {
     wakeServer();
   }
@@ -85,20 +99,20 @@ async function summarizeChat(messages, transfer) {
 
 // Render stops idle servers, and starting one takes a while. This starts it before it's needed.
 async function wakeServer() {
-  if (typeof RELAY_CONFIG === 'undefined' || await getOwnAi()) return;
-  fetch(RELAY_CONFIG.backendUrl.replace(/\/$/, '') + '/health').catch(function() {});
+  var server = await getServer();
+  if (!server || await getOwnAi()) return;
+  fetch(server.url + '/health').catch(function() {});
 }
 
 async function callBackend(path, body) {
-  if (typeof RELAY_CONFIG === 'undefined' || !RELAY_CONFIG.token) {
-    throw new Error('config.js is missing or has no token. Copy config.example.js to config.js, fill it in and reload the extension.');
-  }
+  var server = await getServer();
+  if (!server) throw new Error('Add your own API key in Settings first.');
 
-  var res = await fetch(RELAY_CONFIG.backendUrl.replace(/\/$/, '') + path, {
+  var res = await fetch(server.url + path, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + RELAY_CONFIG.token
+      'Authorization': 'Bearer ' + server.token
     },
     body: JSON.stringify(body)
   });

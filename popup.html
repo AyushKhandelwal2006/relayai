@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <style>
     *{margin:0;padding:0;box-sizing:border-box;}
+    [hidden]{display:none!important;}
     body{width:360px;font-family:-apple-system,'Segoe UI',sans-serif;background:#0a0a0a;color:#e8e8e8;overflow-x:hidden;}
     .header{padding:14px 16px;border-bottom:1px solid #1a1a1a;display:flex;align-items:center;justify-content:space-between;}
     .brand{display:flex;align-items:center;gap:9px;}
@@ -134,7 +135,7 @@
     <div style="display:flex;gap:8px;margin-bottom:8px;">
       <button class="btn btn-ghost" id="copyBtn" style="margin-bottom:0;flex:1;font-size:12px;padding:8px;">Copy Manifest</button>
     </div>
-    <button class="btn btn-primary" id="transferBtn">
+    <button class="btn btn-primary" id="transferBtn" disabled>
       <span id="transferBtnContent">Transfer to Claude</span>
     </button>
   </div>
@@ -147,7 +148,7 @@
 
 <div class="page" id="page-settings">
   <form id="settingsForm">
-    <p class="intro"><strong>Use my own API key.</strong> Your chats go straight to the provider you pick, not to the RelayAI server. The key stays in this browser.</p>
+    <p class="intro" id="settingsIntro"></p>
     <div class="field">
       <div class="field-top"><label for="providerSelect">Provider</label></div>
       <select id="providerSelect"></select>
@@ -173,7 +174,7 @@
       <button type="button" class="btn btn-ghost" id="testKeyBtn">Test key</button>
       <button type="submit" class="btn btn-primary">Save</button>
     </div>
-    <button type="button" class="btn btn-ghost" id="removeKeyBtn" hidden>Remove key and use the RelayAI server</button>
+    <button type="button" class="btn btn-ghost" id="removeKeyBtn" hidden>Remove key</button>
   </form>
 </div>
 

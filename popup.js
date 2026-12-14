@@ -1,6 +1,7 @@
 var capturedData = null;
 var currentManifest = null;
 var currentTarget = 'claude';
+var isTransferring = false;
 var detectedPlatform = null;
 var currentHostname = '';
 
@@ -77,7 +78,15 @@ function targetName(id) {
 
 function selectTarget(t) {
   currentTarget = t.id;
-  document.getElementById('transferBtnContent').textContent = 'Transfer to ' + t.name;
+  renderTransferButton();
+}
+
+function renderTransferButton() {
+  transferBtn.disabled = isTransferring || !canTransfer();
+  document.getElementById('transferBtnContent').textContent =
+    isTransferring ? 'Parsing with AI...' :
+    canTransfer()  ? 'Transfer to ' + targetName(currentTarget) :
+    'Set up your API key in Settings first';
 }
 
 function renderTargetSelector() {
@@ -184,6 +193,8 @@ captureBtn.addEventListener('click', function() {
 function detectChatType() {
   var id = ++captureId;
   chatTypeSelect.value = '';
+  chatTypeHint.textContent = '';
+  if (!canTransfer()) return; // there is no AI to ask yet
   chatTypeHint.textContent = 'Detecting...';
 
   chrome.runtime.sendMessage({ action: 'CLASSIFY_CHAT', data: capturedData }, function(response) {
@@ -293,12 +304,12 @@ copyBtn.addEventListener('click', function() {
 });
 
 transferBtn.addEventListener('click', function() {
-  if (!capturedData) return;
+  if (!capturedData || !canTransfer()) return;
   var target     = currentTarget; // the selection can change while the request runs
   var targetText = targetName(target);
   var chatType   = chatTypeSelect.value;
-  transferBtn.disabled = true;
-  document.getElementById('transferBtnContent').textContent = 'Parsing with AI...';
+  isTransferring = true;
+  renderTransferButton();
   setStatus('amber', 'Generating manifest...');
   setStep(2);
   log('Sending to ' + (savedSettings ? PROVIDERS[savedSettings.provider].name : 'the RelayAI server') + '...', 'info');
@@ -310,8 +321,8 @@ transferBtn.addEventListener('click', function() {
     target:   target,
     chatType: chatType
   }, function(response) {
-    document.getElementById('transferBtnContent').textContent = 'Transfer to ' + targetName(currentTarget);
-    transferBtn.disabled = false;
+    isTransferring = false;
+    renderTransferButton();
 
     if (response && response.success) {
       currentManifest = response.manifest;
@@ -440,7 +451,9 @@ document.getElementById('clearHistoryBtn').addEventListener('click', function() 
 });
 
 // ── Settings: use my own API key ───────────────────────
-var savedSettings  = null; // what is in storage; null means our server is used
+var savedSettings  = null;  // what is in storage, plus tested: true once Test key has passed
+var serverExists   = false; // false in public releases, which have no config.js
+var testedSettings = null;  // the last settings that passed Test key
 var providerSelect = document.getElementById('providerSelect');
 var baseUrlInput   = document.getElementById('baseUrlInput');
 var apiKeyInput    = document.getElementById('apiKeyInput');
@@ -454,21 +467,53 @@ Object.keys(PROVIDERS).forEach(function(id) {
 });
 
 chrome.storage.local.get(['relayai_provider', 'relayai_provider_draft'], function(data) {
-  applySaved(data.relayai_provider || null);
-  if (data.relayai_provider_draft) restoreDraft(data.relayai_provider_draft);
-  if (!savedSettings) chrome.runtime.sendMessage({ action: 'WAKE_SERVER' });
+  chrome.runtime.sendMessage({ action: 'HAS_SERVER' }, function(response) {
+    serverExists = response === true;
+    applySaved(data.relayai_provider || null);
+    if (!canTransfer()) showTab('settings');
+    if (data.relayai_provider_draft) restoreDraft(data.relayai_provider_draft);
+    if (serverExists && !savedSettings) chrome.runtime.sendMessage({ action: 'WAKE_SERVER' });
+  });
 });
+
+function sameSettings(a, b) {
+  return Boolean(a && b) && ['provider', 'apiKey', 'model', 'baseUrl'].every(function(key) { return a[key] === b[key]; });
+}
+
+// Without our server, a key must be saved and have passed Test key.
+function canTransfer() {
+  return serverExists || Boolean(savedSettings && savedSettings.tested);
+}
+
+function introText() {
+  if (serverExists) {
+    return 'Use my own API key. Your chats go straight to the provider you pick, not to the RelayAI server. The key stays in this browser.';
+  }
+  if (!savedSettings) {
+    return 'RelayAI needs an API key to summarize your chats. Pick a provider, paste your key, then click Test key and Save. ' +
+      'A free Google Gemini key is the easiest way to start.';
+  }
+  if (!canTransfer()) return 'Your key is saved but not tested yet. Click Test key to finish.';
+  return 'Your chats go straight to the provider you pick. The key stays in this browser.';
+}
+
+function modeText() {
+  if (!savedSettings) return serverExists ? 'Using the RelayAI server' : 'No key set';
+  return 'Using ' + aiName() + (canTransfer() ? '' : ' (not tested)');
+}
 
 function applySaved(settings) {
   savedSettings = settings;
   providerSelect.value = settings ? settings.provider : 'gemini';
   removeKeyBtn.hidden = !settings;
-  document.getElementById('modeText').textContent = 'RelayAI v2.0 · Using ' + aiName();
+  removeKeyBtn.textContent = serverExists ? 'Remove key and use the RelayAI server' : 'Remove key';
+  document.getElementById('settingsIntro').textContent = introText();
+  document.getElementById('modeText').textContent = 'RelayAI v2.0 · ' + modeText();
   renderProviderFields();
+  renderTransferButton();
 }
 
 function aiName() {
-  if (!savedSettings) return 'the RelayAI server';
   return savedSettings.provider === 'custom' ? 'your custom provider' : 'your ' + PROVIDERS[savedSettings.provider].name + ' key';
 }
 
@@ -541,7 +586,9 @@ testKeyBtn.addEventListener('click', function() {
     testKeyBtn.disabled = true;
     showSettingsStatus('Testing...');
     sendPrompt('Reply with this JSON and nothing else: {"ok": true}', Object.assign({ timeoutMs: 30000 }, settings)).then(function() {
-      showSettingsStatus('The key works with ' + settings.model + '.', 'ok');
+      testedSettings = settings;
+      if (sameSettings(settings, savedSettings)) saveSettings(settings, 'The key works with ' + settings.model + '.');
+      else showSettingsStatus('The key works with ' + settings.model + '. Click Save to use it.', 'ok');
     }, function(err) {
       showSettingsStatus(err.message, 'err');
     }).finally(function() {
@@ -553,17 +600,25 @@ testKeyBtn.addEventListener('click', function() {
 document.getElementById('settingsForm').addEventListener('submit', function(event) {
   event.preventDefault();
   withFormSettings(function(settings) {
-    chrome.storage.local.set({ relayai_provider: settings }, function() {
-      applySaved(settings);
-      showSettingsStatus('Saved. RelayAI now uses ' + aiName() + '.', 'ok');
-    });
+    saveSettings(settings, 'Saved.');
   });
 });
+
+function saveSettings(settings, message) {
+  var saved = Object.assign({}, settings);
+  if (sameSettings(settings, testedSettings)) saved.tested = true;
+
+  chrome.storage.local.set({ relayai_provider: saved }, function() {
+    applySaved(saved);
+    if (canTransfer()) showSettingsStatus(message + ' RelayAI now uses ' + aiName() + '.', 'ok');
+    else showSettingsStatus(message + ' Now click Test key to finish.');
+  });
+}
 
 removeKeyBtn.addEventListener('click', function() {
   chrome.storage.local.remove('relayai_provider', function() {
     applySaved(null);
-    showSettingsStatus('Key removed. RelayAI now uses its own server.', 'ok');
-    chrome.runtime.sendMessage({ action: 'WAKE_SERVER' });
+    showSettingsStatus(serverExists ? 'Key removed. RelayAI now uses its own server.' : 'Key removed.', 'ok');
+    if (serverExists) chrome.runtime.sendMessage({ action: 'WAKE_SERVER' });
   });
 });
