@@ -18,7 +18,7 @@ RelayAI detects what kind of chat it is and uses a format that suits it. The pop
 
 ## Install
 
-You need Chrome 109 or later and **your own API key** from one of the supported providers. The easiest is a free [Google Gemini key](https://aistudio.google.com/apikey).
+You need Chrome 110 or later and **your own API key** from one of the supported providers. The easiest is a free [Google Gemini key](https://aistudio.google.com/apikey).
 
 1. Download this project and unzip it, or clone it.
 2. Open `chrome://extensions` and turn on **Developer mode**.
@@ -90,7 +90,7 @@ Copy `.env.example` to `.env` and fill it in:
 | `GEMINI_API_KEY` | Your Gemini API key |
 | `RELAY_API_TOKEN` | A long random secret. `.env.example` has a command that generates one. |
 | `EXTENSION_ORIGIN` | `chrome-extension://` followed by the ID you copied |
-| `GEMINI_MODEL` | Optional. Defaults to `gemini-2.5-flash`. |
+| `GEMINI_MODEL` | Optional. Defaults to `gemini-3.8-flash`. |
 | `PORT` | Optional. Defaults to `3000`. |
 
 ### 3. Connect the two
@@ -108,13 +108,15 @@ Set `GEMINI_API_KEY`, `RELAY_API_TOKEN` and `EXTENSION_ORIGIN` as environment va
 
 ### Making a public release
 
-Copy only these into the release folder:
+Run this in the project folder:
 
-- `manifest.json`, `popup.html`, `offscreen.html`, `icons/`
-- `background.js`, `content.js`, `offscreen.js`, `popup.js`, `prompt-builder.js`, `providers.js`, `config.example.js`
-- `relayai-backend/shared/summarizer.js`, in the same folders
+```sh
+node build-release.js
+```
 
-Never include `config.js` or `relayai-backend/.env`: they contain your token and your Gemini key.
+It copies only the files the public version needs into `release/`, takes the server addresses out of the manifest, and makes `relayai-<version>.zip` for the Chrome Web Store. To try the result first, load the `release` folder in `chrome://extensions`.
+
+If you make a release by hand, never include `config.js` or `relayai-backend/.env`: they contain your token and your Gemini key.
 
 ## Tests
 
@@ -153,5 +155,6 @@ In server mode, chats go to your server and to Google Gemini instead. Anyone you
 | `providers.js` | Sends prompts to each AI provider with your own key |
 | `prompt-builder.js` | Turns a summary into the prompt for the target AI |
 | `offscreen.html`, `offscreen.js` | Copies long summaries to the clipboard |
+| `build-release.js` | Makes the public release, without the server or any secrets |
 | `relayai-backend/` | The Express server that calls Gemini |
 | `relayai-backend/shared/summarizer.js` | Chat types, prompts, reply parsing and retries, used by both the server and the extension |

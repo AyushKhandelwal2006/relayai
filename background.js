@@ -122,14 +122,25 @@ async function callBackend(path, body) {
   return json;
 }
 
+// Chrome stops the service worker when a reply takes over 30 seconds and the popup was closed,
+// which would silently lose the transfer. Calling any extension API resets that timer.
+async function keepAwake(work) {
+  var timer = setInterval(function() { chrome.runtime.getPlatformInfo(); }, 20000);
+  try {
+    return await work;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 async function handleTransfer(message, sendResponse) {
   var manifest;
   try {
-    manifest = await summarizeChat(message.data.messages, {
+    manifest = await keepAwake(summarizeChat(message.data.messages, {
       source:   message.data.source,
       target:   message.target,
       chatType: message.chatType || undefined
-    });
+    }));
   } catch (err) {
     console.error('[RelayAI] Transfer failed:', err);
     sendResponse({ success: false, error: err.message });

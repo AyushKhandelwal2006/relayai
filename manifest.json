@@ -3,10 +3,10 @@
   "name": "RelayAI",
   "version": "2.0.0",
   "description": "Transfer AI context between ChatGPT, Claude, Gemini, Copilot and Perplexity seamlessly.",
+  "minimum_chrome_version": "110",
   "permissions": [
     "activeTab",
     "scripting",
-    "tabs",
     "storage",
     "clipboardWrite",
     "offscreen"

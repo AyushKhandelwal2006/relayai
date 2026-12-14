@@ -59,6 +59,8 @@ Once you save your own key, none of this applies.
 
 RelayAI has no analytics, advertising or tracking, and we don't sell data.
 
+RelayAI's use of information received from Chrome APIs adheres to the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), including the Limited Use requirements.
+
 ## Questions
 
 Open an issue at <https://github.com/AyushKhandelwal2006/relayai/issues>. Issues are public, so don't include private conversations.
