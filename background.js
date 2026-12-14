@@ -1,3 +1,22 @@
+importScripts('prompt-builder.js');
+
+// config.js is gitignored because it holds the token, so it can be missing.
+try {
+  importScripts('config.js');
+} catch (err) {
+  console.error('[RelayAI] Could not load config.js:', err);
+}
+
+// AI sites and their proxies reject long URLs, typically somewhere past 8KB.
+var MAX_PROMPT_URL_LENGTH = 6000;
+
+var TARGET_URLS = {
+  claude:     'https://claude.ai/new',
+  chatgpt:    'https://chatgpt.com/',
+  gemini:     'https://gemini.google.com/app',
+  perplexity: 'https://www.perplexity.ai/'
+};
+
 chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
   if (message.action === 'CAPTURE_CONTEXT') {
     chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
@@ -17,39 +36,164 @@ chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
     return true;
   }
 
-  if (message.action === 'TRANSFER_TO_CLAUDE') {
-    handleTransfer(message.data, message.target || 'claude', sendResponse);
+  if (message.action === 'CLASSIFY_CHAT') {
+    callBackend('/api/classify-chat', { messages: message.data.messages }).then(function(json) {
+      sendResponse({ success: true, chatType: json.chatType });
+    }).catch(function(err) {
+      sendResponse({ success: false, error: err.message });
+    });
+    return true;
+  }
+
+  if (message.action === 'TRANSFER_CONTEXT') {
+    handleTransfer(message, sendResponse);
     return true;
   }
 
   if (message.action === 'RETRANSFER_MANIFEST') {
-    var prompt  = buildPrompt(message.manifest);
-    var target  = message.target || 'claude';
-    openTarget(target, prompt);
-    return true;
+    openTarget(message.target || 'claude', buildPrompt(message.manifest));
   }
 });
 
-function getTargetUrl(target) {
-  var urls = {
-    claude:      'https://claude.ai/new?q=',
-    chatgpt:     'https://chatgpt.com/?q=',
-    gemini:      'https://gemini.google.com/app',
-    perplexity:  'https://www.perplexity.ai/?q='
-  };
-  return urls[target] || urls.claude;
+async function callBackend(path, body) {
+  if (typeof RELAY_CONFIG === 'undefined' || !RELAY_CONFIG.token) {
+    throw new Error('config.js is missing or has no token. Copy config.example.js to config.js, fill it in and reload the extension.');
+  }
+
+  var res = await fetch(RELAY_CONFIG.backendUrl.replace(/\/$/, '') + path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + RELAY_CONFIG.token
+    },
+    body: JSON.stringify(body)
+  });
+
+  var json = await res.json().catch(function() { return {}; });
+  if (!res.ok) throw new Error(json.error || 'Backend error: ' + res.status);
+  return json;
 }
 
-function openTarget(target, prompt) {
-  var encoded    = encodeURIComponent(prompt);
-  var urlTargets = ['claude', 'chatgpt', 'perplexity'];
-
-  if (urlTargets.includes(target)) {
-    chrome.tabs.create({ url: getTargetUrl(target) + encoded });
+async function handleTransfer(message, sendResponse) {
+  var manifest;
+  try {
+    var json = await callBackend('/api/parse-context', {
+      messages: message.data.messages,
+      source:   message.data.source,
+      target:   message.target,
+      chatType: message.chatType || undefined
+    });
+    manifest = json.manifest;
+  } catch (err) {
+    console.error('[RelayAI] Transfer failed:', err);
+    sendResponse({ success: false, error: err.message });
     return;
   }
 
-  // Gemini — needs special injection
+  // Respond first: opening the tab closes the popup, which still has to save the history.
+  sendResponse({ success: true, manifest: manifest });
+  openTarget(message.target, buildPrompt(manifest));
+}
+
+// ── Opening the target AI ──────────────────────────────
+async function openTarget(target, prompt) {
+  if (target === 'gemini') {
+    openGemini(prompt);
+    return;
+  }
+
+  var url = (TARGET_URLS[target] || TARGET_URLS.claude) + '?q=' + encodeURIComponent(prompt);
+  if (url.length <= MAX_PROMPT_URL_LENGTH) {
+    chrome.tabs.create({ url: url });
+    return;
+  }
+
+  var copied = await copyToClipboard(prompt);
+  var tab = await chrome.tabs.create({ url: TARGET_URLS[target] || TARGET_URLS.claude });
+  showPasteNote(tab.id, prompt, copied);
+}
+
+// Service workers have no clipboard access, so an offscreen document does the copy.
+async function copyToClipboard(text) {
+  try {
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['CLIPBOARD'],
+      justification: 'Copy a long summary so it can be pasted into the AI site.'
+    });
+    return await chrome.runtime.sendMessage({ action: 'OFFSCREEN_COPY', text: text }) === true;
+  } catch (err) {
+    console.error('[RelayAI] Clipboard copy failed:', err);
+    return false;
+  } finally {
+    chrome.offscreen.closeDocument().catch(function() {});
+  }
+}
+
+function showPasteNote(tabId, prompt, copied) {
+  function onUpdated(updatedId, info) {
+    if (updatedId !== tabId || info.status !== 'complete') return;
+    stop();
+    chrome.scripting.executeScript({
+      target: { tabId: tabId },
+      func: renderPasteNote,
+      args: [prompt, copied]
+    }).catch(function(err) {
+      console.error('[RelayAI] Could not show the paste note:', err);
+    });
+  }
+  function onRemoved(removedId) {
+    if (removedId === tabId) stop();
+  }
+  function stop() {
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+    chrome.tabs.onRemoved.removeListener(onRemoved);
+  }
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  chrome.tabs.onRemoved.addListener(onRemoved);
+}
+
+// Runs inside the AI site, so it can't use anything defined outside this function.
+function renderPasteNote(prompt, copied) {
+  var PASTE_TEXT = 'RelayAI: your summary is too long for a link, so it was copied. Click the message box and press Ctrl+V (Cmd+V on Mac) to paste it.';
+  var COPY_TEXT  = 'RelayAI: your summary is too long for a link. Click Copy, then paste it into the message box.';
+
+  var note = document.createElement('div');
+  note.id = 'relayai-paste-note';
+  note.setAttribute('role', 'status');
+  note.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483647;' +
+    'display:flex;align-items:center;gap:12px;box-sizing:border-box;max-width:min(560px,calc(100vw - 32px));' +
+    'padding:12px 16px;border-radius:10px;background:#6d56fa;color:#fff;font:14px/1.4 system-ui,sans-serif;' +
+    'box-shadow:0 6px 24px rgba(0,0,0,.35);';
+
+  var text = document.createElement('span');
+  text.textContent = copied ? PASTE_TEXT : COPY_TEXT;
+  note.appendChild(text);
+
+  function addButton(label, onClick) {
+    var btn = document.createElement('button');
+    btn.textContent = label;
+    btn.style.cssText = 'flex-shrink:0;padding:5px 10px;border:1px solid rgba(255,255,255,.6);border-radius:6px;' +
+      'background:transparent;color:#fff;font:inherit;cursor:pointer;';
+    btn.addEventListener('click', onClick);
+    note.appendChild(btn);
+  }
+
+  addButton(copied ? 'Copy again' : 'Copy', function() {
+    navigator.clipboard.writeText(prompt).then(function() {
+      text.textContent = PASTE_TEXT;
+    }, function() {
+      text.textContent = 'RelayAI: copying failed. Open the extension and use Copy in the History tab.';
+    });
+  });
+  addButton('Close', function() { note.remove(); });
+
+  // Attached to <html> because these sites re-render <body> while loading.
+  document.documentElement.appendChild(note);
+}
+
+// Gemini has no ?q= parameter, so the prompt is typed into its editor.
+function openGemini(prompt) {
   chrome.tabs.create({ url: 'https://gemini.google.com/app' }, function(tab) {
     var checkReady = setInterval(function() {
       chrome.tabs.get(tab.id, function(t) {
@@ -106,165 +250,4 @@ function openTarget(target, prompt) {
       });
     }, 500);
   });
-}
-
-async function handleTransfer(data, target, sendResponse) {
-  try {
-    var res = await fetch('https://relayai-2wfo.onrender.com/api/parse-context', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: data.messages, rawText: data.rawText })
-    });
-
-    if (!res.ok) throw new Error('Backend error: ' + res.status);
-
-    var json     = await res.json();
-    var manifest = json.manifest;
-
-    await chrome.storage.local.set({ pendingManifest: manifest });
-
-    var prompt = buildPrompt(manifest);
-    openTarget(target, prompt);
-
-    sendResponse({ success: true, manifest: manifest });
-
-  } catch(err) {
-    console.error('[RelayAI] Transfer failed:', err);
-    sendResponse({ success: false, error: err.message });
-  }
-}
-
-
-function buildPrompt(manifest) {
-  var stack = [].concat(
-    (manifest.techStack && manifest.techStack.frontend) || [],
-    (manifest.techStack && manifest.techStack.backend)  || [],
-    (manifest.techStack && manifest.techStack.database) || [],
-    (manifest.techStack && manifest.techStack.other)    || []
-  ).join(', ') || 'Not detected';
-
-  var endpoints = (manifest.apiEndpoints && manifest.apiEndpoints.length)
-    ? manifest.apiEndpoints.map(function(e) {
-        return '  ' + e.method + ' ' + e.path + '\n' +
-               '  Description: ' + e.description + '\n' +
-               '  Auth: ' + (e.authRequired ? 'Required' : 'Not required') + '\n' +
-               '  Status: ' + (e.status || 'unknown') + '\n' +
-               '  Request: ' + JSON.stringify(e.requestBody || {}) + '\n' +
-               '  Response: ' + JSON.stringify(e.responseSchema || {});
-      }).join('\n\n')
-    : '  None detected';
-
-  var models = (manifest.dataModels && manifest.dataModels.length)
-    ? manifest.dataModels.map(function(m) {
-        var fields = Object.entries(m.fields || {})
-          .map(function(kv) { return '    - ' + kv[0] + ': ' + kv[1]; })
-          .join('\n');
-        return '  ' + m.name + '\n' +
-               '  Description: ' + m.description + '\n' +
-               '  Fields:\n' + fields + '\n' +
-               '  Relationships: ' + (m.relationships || 'none') + '\n' +
-               '  Validations: ' + (m.validations || 'none');
-      }).join('\n\n')
-    : '  None detected';
-
-  var files = (manifest.codeFiles && manifest.codeFiles.length)
-    ? manifest.codeFiles.map(function(f) {
-        return '  FILE: ' + f.filename + ' (' + f.language + ')\n' +
-               '  Purpose: ' + f.purpose + '\n' +
-               '  Key Functions: ' + (f.keyFunctions || []).join(', ') + '\n' +
-               '  Dependencies: ' + (f.dependencies || []).join(', ') + '\n' +
-               '  Latest Code:\n```' + f.language + '\n' + f.latestCode + '\n```';
-      }).join('\n\n')
-    : '  None captured';
-
-  var errors = (manifest.errorsEncountered && manifest.errorsEncountered.length)
-    ? manifest.errorsEncountered.map(function(e) {
-        return '  ERROR: ' + e.error + '\n' +
-               '  Context: ' + (e.context || 'unknown') + '\n' +
-               '  Root Cause: ' + e.cause + '\n' +
-               '  Resolution: ' + (e.resolution || 'UNRESOLVED') + '\n' +
-               '  Prevention: ' + (e.preventionNote || 'none');
-      }).join('\n\n')
-    : '  None';
-
-  var failed = (manifest.failedApproaches && manifest.failedApproaches.length)
-    ? manifest.failedApproaches.map(function(f) {
-        return '  - Tried: ' + f.approach + '\n' +
-               '    Failed because: ' + f.reason + '\n' +
-               '    Lesson: ' + (f.lesson || 'none');
-      }).join('\n\n')
-    : '  None';
-
-  var decisions = (manifest.decisions && manifest.decisions.length)
-    ? manifest.decisions.map(function(d) {
-        return '  - Decision: ' + d.decision + '\n' +
-               '    Reasoning: ' + d.reasoning + '\n' +
-               '    Alternatives considered: ' + (d.alternatives || 'none');
-      }).join('\n\n')
-    : '  None recorded';
-
-  var completed = (manifest.completedFeatures && manifest.completedFeatures.length)
-    ? manifest.completedFeatures.map(function(f) { return '  ✓ ' + f; }).join('\n')
-    : '  None listed';
-
-  var pending = (manifest.pendingFeatures && manifest.pendingFeatures.length)
-    ? manifest.pendingFeatures.map(function(f) { return '  ○ ' + f; }).join('\n')
-    : '  None listed';
-
-  var arch = manifest.architecture || {};
-
-  return '# RelayAI Context Transfer\n\n' +
-    'I am continuing a development project. Below is a COMPLETE technical manifest ' +
-    'generated from my previous AI session. Please read it carefully and fully before responding.\n\n' +
-
-    '════════════════════════════════════════\n' +
-    '  PROJECT: ' + (manifest.projectName || 'Unnamed Project') + '\n' +
-    '════════════════════════════════════════\n\n' +
-
-    '## SUMMARY\n' +
-    (manifest.summary || 'No summary available') + '\n\n' +
-
-    '## TECH STACK\n' +
-    stack + '\n\n' +
-
-    '## ARCHITECTURE\n' +
-    '**Overview:** ' + (arch.overview || 'Not documented') + '\n' +
-    '**Frontend:** ' + (arch.frontend || 'Not documented') + '\n' +
-    '**Backend:** ' + (arch.backend || 'Not documented') + '\n' +
-    '**Database:** ' + (arch.database || 'Not documented') + '\n' +
-    '**Deployment:** ' + (arch.deployment || 'Not documented') + '\n\n' +
-
-    '## COMPLETED FEATURES\n' + completed + '\n\n' +
-
-    '## PENDING FEATURES\n' + pending + '\n\n' +
-
-    '## API ENDPOINTS\n' + endpoints + '\n\n' +
-
-    '## DATA MODELS\n' + models + '\n\n' +
-
-    '## CODE FILES\n' + files + '\n\n' +
-
-    '## ERRORS ENCOUNTERED\n' + errors + '\n\n' +
-
-    '## FAILED APPROACHES (DO NOT REPEAT THESE)\n' + failed + '\n\n' +
-
-    '## TECHNICAL DECISIONS MADE\n' + decisions + '\n\n' +
-
-    '## CURRENT STATUS\n' +
-    (manifest.currentStatus || 'Unknown') + '\n\n' +
-
-    '## NEXT STEPS (IN PRIORITY ORDER)\n' +
-    ((manifest.nextSteps || []).map(function(s, i) { 
-      return (i+1) + '. ' + s; 
-    }).join('\n') || '  Continue from current status') + '\n\n' +
-
-    '## IMPORTANT CONTEXT & CONVENTIONS\n' +
-    (manifest.importantContext || 'None') + '\n\n' +
-
-    '════════════════════════════════════════\n\n' +
-
-    'You now have the COMPLETE context of this project. ' +
-    'Please confirm you have understood everything above, ' +
-    'summarize the current state in 2-3 sentences, ' +
-    'and ask me what we should work on next.';
 }

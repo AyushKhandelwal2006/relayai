@@ -45,13 +45,101 @@ function extractCodeBlocks(el) {
   return blocks;
 }
 
+// Boxes the user types in, e.g. the composer. Never part of the conversation.
+var INPUT_SELECTOR = 'textarea, input, [role="textbox"], [contenteditable]:not([contenteditable="false"])';
+
 function cleanText(el) {
   var clone = el.cloneNode(true);
-  clone.querySelectorAll('pre, code, button, svg').forEach(function(e) { e.remove(); });
+  clone.querySelectorAll('pre, button, svg, ' + INPUT_SELECTOR).forEach(function(e) { e.remove(); });
+  // Code in a <pre> is captured by extractCodeBlocks. Any other code is inline, so it stays in the sentence.
+  var insidePre = el.closest('pre');
+  clone.querySelectorAll('code').forEach(function(code) {
+    var text = code.textContent;
+    if (insidePre) code.remove();
+    else if (text.trim()) code.textContent = text.includes('\n') ? '\n```\n' + text + '\n```\n' : '`' + text + '`';
+  });
   return (clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// A copy of el without the given descendants.
+function cloneWithout(el, descendants) {
+  var clone = el.cloneNode(true);
+  var copies = Array.from(clone.querySelectorAll('*'));
+  el.querySelectorAll('*').forEach(function(original, i) {
+    if (descendants.includes(original)) copies[i].remove();
+  });
+  return clone;
+}
+
+// className is not a string on SVG elements, so read the attribute.
+function classOf(el) {
+  return el.getAttribute('class') || '';
+}
+
+// Selectors like [class*="message"] match the list, each message and the parts of a message,
+// so the same text would be captured several times. This keeps one element per message.
+// getRole(el) returns 'user', 'assistant' or null when the element doesn't say.
+// Returns [{ el, role }] in the order given.
+function pickMessages(elements, getRole) {
+  var items = Array.from(elements).filter(function(el) {
+    return !el.closest(INPUT_SELECTOR);
+  }).map(function(el) {
+    return { el: el, role: getRole(el) };
+  });
+
+  function inside(item) {
+    return items.filter(function(other) { return other !== item && item.el.contains(other.el); });
+  }
+
+  // Messages in one list have the same classes, or share one such as "message" beside "user-message".
+  function looksAlike(a, b) {
+    if (classOf(a) === classOf(b)) return true;
+    return Array.from(a.classList).some(function(name) {
+      return /message|turn/i.test(name) && b.classList.contains(name);
+    });
+  }
+
+  // A wrapper holds several messages: both roles, or repeated elements when it has no role itself.
+  function isWrapper(item) {
+    var children = inside(item);
+    var roles = children.map(function(c) { return c.role; });
+    if (roles.includes('user') && roles.includes('assistant')) return true;
+    if (item.role) return false;
+    return children.some(function(a) {
+      return children.some(function(b) {
+        return a !== b && looksAlike(a.el, b.el) && !a.el.contains(b.el) && !b.el.contains(a.el);
+      });
+    });
+  }
+
+  items = items.filter(function(item) { return !isWrapper(item); });
+
+  // Of what is left, keep the outermost. It takes its role from its parts if it has none.
+  return items.filter(function(item) {
+    return !items.some(function(other) { return other !== item && other.el.contains(item.el); });
+  }).map(function(item) {
+    var labelled = inside(item).find(function(c) { return c.role; });
+    return { el: item.el, role: item.role || (labelled ? labelled.role : null) };
+  });
+}
+
+function roleFromMarker(marker) {
+  if (/user|human/i.test(marker)) return 'user';
+  if (/assistant|model|\bbot\b|response/i.test(marker)) return 'assistant';
+  return null;
+}
+
+// The same message twice in a row is a duplicate copy in the page, not something that was said twice.
+function dropRepeats(messages) {
+  return messages.filter(function(m, i) {
+    var prev = messages[i - 1];
+    return !prev || prev.role !== m.role || prev.text !== m.text ||
+      JSON.stringify(prev.codeBlocks) !== JSON.stringify(m.codeBlocks);
+  });
+}
+
 function buildResult(messages, platform) {
+  messages = dropRepeats(messages);
   if (messages.length === 0) {
     throw new Error('No messages found on ' + platform + '. Make sure a conversation is open.');
   }
@@ -124,7 +212,7 @@ function scrapeChatGPTTranscript() {
     if (!node.textContent.trim()) continue;
 
     var element = node.parentElement;
-    if (!element || element.closest('button, [role="button"], [role="status"], [role="textbox"], textarea, input')) continue;
+    if (!element || element.closest('button, [role="button"], [role="status"], ' + INPUT_SELECTOR)) continue;
 
     var block = element.closest('p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, div') || element;
     if (!seen.has(block)) {
@@ -137,8 +225,11 @@ function scrapeChatGPTTranscript() {
   var transcriptRect = transcript.getBoundingClientRect();
 
   blocks.forEach(function(block) {
-    var codeBlocks = extractCodeBlocks(block);
-    var text = cleanText(block);
+    // Nested blocks, such as a list inside a list item, are captured on their own.
+    var nested = blocks.filter(function(other) { return other !== block && block.contains(other); });
+    var own = nested.length ? cloneWithout(block, nested) : block;
+    var codeBlocks = extractCodeBlocks(own);
+    var text = cleanText(own);
     if (!text && codeBlocks.length === 0) return;
 
     var marker = (block.getAttribute('data-message-author-role') || '') + ' ' +
@@ -184,12 +275,14 @@ function scrapeGemini() {
     throw new Error('No Gemini messages found. Make sure a conversation is open.');
   }
 
-  turns.forEach(function(turn) {
-    var tagName  = turn.tagName ? turn.tagName.toLowerCase() : '';
-    var classes  = turn.className || '';
-    var isUser   = tagName === 'user-query' || classes.includes('user-query') || classes.includes('human');
-    var isModel  = tagName === 'model-response' || classes.includes('model-response') || classes.includes('assistant');
-    var role     = isUser ? 'user' : (isModel ? 'assistant' : null);
+  pickMessages(turns, function(el) {
+    var marker = el.tagName.toLowerCase() + ' ' + classOf(el);
+    if (/user-query|human/.test(marker)) return 'user';
+    if (/model-response|assistant/.test(marker)) return 'assistant';
+    return null;
+  }).forEach(function(item) {
+    var turn = item.el;
+    var role = item.role;
 
     if (!role) return;
 
@@ -226,13 +319,13 @@ function scrapeCopilot() {
     throw new Error('No Copilot messages found. Make sure a conversation is open.');
   }
 
-  turns.forEach(function(turn) {
-    var slotAttr = turn.getAttribute('slot') || '';
-    var classes  = turn.className || '';
-    var isUser   = slotAttr.includes('human') || classes.includes('human') || classes.includes('user');
-    var role     = isUser ? 'user' : 'assistant';
+  pickMessages(turns, function(el) {
+    return roleFromMarker((el.getAttribute('slot') || '') + ' ' + classOf(el));
+  }).forEach(function(item) {
+    var turn = item.el;
+    var role = item.role || 'assistant';
 
-    var contentEl  = turn.querySelector('[class*="message-content"], [class*="response"], p') || turn;
+    var contentEl  = turn.querySelector('[class*="message-content"], [class*="response"]') || turn;
     var codeBlocks = extractCodeBlocks(contentEl);
     var text       = cleanText(contentEl);
 
@@ -252,17 +345,12 @@ function scrapePerplexity() {
   var answers = document.querySelectorAll('.prose, [class*="prose"], [data-testid*="answer"]');
 
   // Get questions separately
-  var questions = document.querySelectorAll('[class*="query"], [data-testid*="query"], textarea');
+  var questions = document.querySelectorAll('[class*="query"], [data-testid*="query"]');
 
-  // Merge them in order by DOM position
-  var allEls = [];
-
-  questions.forEach(function(el) {
-    allEls.push({ el: el, role: 'user' });
-  });
-
-  answers.forEach(function(el) {
-    allEls.push({ el: el, role: 'assistant' });
+  // An element that matches both lists counts as a question
+  var userEls = new Set(questions);
+  var allEls = pickMessages(new Set([...questions, ...answers]), function(el) {
+    return userEls.has(el) ? 'user' : 'assistant';
   });
 
   // Sort by vertical position
@@ -273,8 +361,8 @@ function scrapePerplexity() {
   if (allEls.length === 0) {
     // Fallback
     var containers = document.querySelectorAll('[class*="Thread"], [class*="thread"] > *');
-    containers.forEach(function(el) {
-      var text = cleanText(el);
+    pickMessages(containers, function() { return null; }).forEach(function(item) {
+      var text = cleanText(item.el);
       if (text) messages.push({ role: 'user', text: text, codeBlocks: [] });
     });
   } else {
@@ -310,11 +398,11 @@ function scrapeClaude() {
     throw new Error('No Claude messages found. Make sure a conversation is open.');
   }
 
-  turns.forEach(function(turn) {
-    var testId  = turn.getAttribute('data-testid') || '';
-    var classes = turn.className || '';
-    var isUser  = testId.includes('human') || classes.includes('human') || classes.includes('Human');
-    var role    = isUser ? 'user' : 'assistant';
+  pickMessages(turns, function(el) {
+    return roleFromMarker((el.getAttribute('data-testid') || '') + ' ' + classOf(el));
+  }).forEach(function(item) {
+    var turn = item.el;
+    var role = item.role || 'assistant';
 
     var codeBlocks = extractCodeBlocks(turn);
     var text = cleanText(turn);

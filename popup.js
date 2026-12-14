@@ -12,15 +12,32 @@ var statusDot       = document.getElementById('statusDot');
 var statusText      = document.getElementById('statusText');
 var manifestPreview = document.getElementById('manifestPreview');
 var manifestBox     = document.getElementById('manifestBox');
+var chatTypeSelect  = document.getElementById('chatTypeSelect');
+var chatTypeHint    = document.getElementById('chatTypeHint');
+var captureId       = 0; // increases per capture, so a late detection result can be ignored
 
 var SUPPORTED_SOURCES = {
-  'chatgpt.com':           { name: 'ChatGPT'    },
-  'chat.openai.com':       { name: 'ChatGPT'    },
-  'gemini.google.com':     { name: 'Gemini'     },
-  'copilot.microsoft.com': { name: 'Copilot'    },
-  'perplexity.ai':         { name: 'Perplexity' },
-  'claude.ai':             { name: 'Claude'     }
+  'chatgpt.com':           { id: 'chatgpt',    name: 'ChatGPT'    },
+  'chat.openai.com':       { id: 'chatgpt',    name: 'ChatGPT'    },
+  'gemini.google.com':     { id: 'gemini',     name: 'Gemini'     },
+  'copilot.microsoft.com': { id: 'copilot',    name: 'Copilot'    },
+  'perplexity.ai':         { id: 'perplexity', name: 'Perplexity' },
+  'claude.ai':             { id: 'claude',     name: 'Claude'     }
 };
+
+// The ids match relayai-backend/utils/chatTypes.js. An empty value lets the server decide.
+var CHAT_TYPES = [
+  { id: '',         name: 'Detect automatically' },
+  { id: 'coding',   name: 'Coding project'       },
+  { id: 'learning', name: 'Study or learning'    },
+  { id: 'research', name: 'Research or writing'  },
+  { id: 'general',  name: 'General questions'    }
+];
+
+CHAT_TYPES.forEach(function(t) {
+  chatTypeSelect.add(new Option(t.name, t.id));
+});
+chatTypeSelect.addEventListener('change', function() { chatTypeHint.textContent = ''; });
 
 var TARGETS = [
   { id: 'claude',     name: 'Claude'     },
@@ -44,11 +61,24 @@ chrome.tabs.query({ active: true, currentWindow: true }, function(tabs) {
     detectedPlatform = platform;
     setStatus('green', platform.name + ' detected — ready to capture');
     captureBtn.disabled = false;
+    // Never preselect the site the chat is already on.
+    if (currentTarget === platform.id) {
+      selectTarget(TARGETS.find(function(t) { return t.id !== platform.id; }));
+    }
     renderTargetSelector();
   } else {
     setStatus('red', 'Open ChatGPT, Gemini, Copilot, Perplexity or Claude');
   }
 });
+
+function targetName(id) {
+  return TARGETS.find(function(t) { return t.id === id; }).name;
+}
+
+function selectTarget(t) {
+  currentTarget = t.id;
+  document.getElementById('transferBtnContent').textContent = 'Transfer to ' + t.name;
+}
 
 function renderTargetSelector() {
   var container = document.getElementById('targetSelector');
@@ -65,7 +95,7 @@ function renderTargetSelector() {
   btnRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
 
   TARGETS.forEach(function(t) {
-    var isSource = currentHostname.includes(t.id);
+    var isSource = t.id === detectedPlatform.id;
     var isActive = t.id === currentTarget;
 
     var btn = document.createElement('button');
@@ -80,11 +110,7 @@ function renderTargetSelector() {
       btn.disabled = true;
     } else {
       btn.addEventListener('click', function() {
-        currentTarget = t.id;
-        var transferBtnContent = document.getElementById('transferBtnContent');
-        if (transferBtnContent) {
-          transferBtnContent.textContent = 'Transfer to ' + t.name;
-        }
+        selectTarget(t);
         renderTargetSelector();
       });
     }
@@ -93,8 +119,7 @@ function renderTargetSelector() {
   });
 
   wrapper.appendChild(btnRow);
-  container.innerHTML = '';
-  container.appendChild(wrapper);
+  container.replaceChildren(wrapper);
 }
 
 function setStep(n) {
@@ -120,7 +145,7 @@ function log(msg, type) {
   logBox.scrollTop = logBox.scrollHeight;
 }
 
-function clearLog() { logBox.innerHTML = ''; }
+function clearLog() { logBox.replaceChildren(); }
 
 function setStatus(color, text) {
   statusDot.className = 'dot ' + color;
@@ -140,6 +165,7 @@ captureBtn.addEventListener('click', function() {
 
     if (response && response.success) {
       capturedData = response.data;
+      currentManifest = null;
       var count = (capturedData && capturedData.messages) ? capturedData.messages.length : 0;
       setStatus('green', 'Captured ' + count + ' messages');
       setStep(2);
@@ -147,6 +173,7 @@ captureBtn.addEventListener('click', function() {
       log('Source: ' + (capturedData.source || currentHostname), 'info');
       renderManifestPreview(null);
       manifestPreview.style.display = 'block';
+      detectChatType();
     } else {
       setStatus('red', 'Capture failed');
       log('Error: ' + ((response && response.error) || 'Unknown error'), 'err');
@@ -154,38 +181,107 @@ captureBtn.addEventListener('click', function() {
   });
 });
 
-function renderManifestPreview(manifest) {
-  if (!manifest) {
-    manifestBox.innerHTML = '<div class="m-row"><span class="m-label">Status</span><span class="m-value" style="color:#555">Ready to parse — click Transfer to generate manifest</span></div>';
-    return;
-  }
-  var stack = [].concat(
-    (manifest.techStack && manifest.techStack.frontend) || [],
-    (manifest.techStack && manifest.techStack.backend)  || [],
-    (manifest.techStack && manifest.techStack.database) || []
-  );
-  var html = '';
-  html += row('Project',  manifest.projectName || 'Unnamed');
-  var summary = manifest.summary || '';
-  html += row('Summary',  summary.slice(0,120) + (summary.length > 120 ? '...' : ''));
-  if (stack.length) {
-    html += row('Stack', stack.map(function(s) { return '<span class="m-badge">' + s + '</span>'; }).join(''));
-  }
-  if (manifest.apiEndpoints && manifest.apiEndpoints.length) {
-    html += row('Endpoints', manifest.apiEndpoints.map(function(e) { return '<span class="m-badge">' + e.method + ' ' + e.path + '</span>'; }).join(''));
-  }
-  if (manifest.codeFiles && manifest.codeFiles.length) {
-    html += row('Files', manifest.codeFiles.map(function(f) { return '<span class="m-badge file">' + f.filename + '</span>'; }).join(''));
-  }
-  if (manifest.errorsEncountered && manifest.errorsEncountered.length) {
-    html += row('Errors', manifest.errorsEncountered.map(function(e) { return '<span class="m-badge error">' + (e.error || '').slice(0,30) + '</span>'; }).join(''));
-  }
-  html += row('Status', (manifest.currentStatus || '').slice(0,100) || '-');
-  manifestBox.innerHTML = html;
+function detectChatType() {
+  var id = ++captureId;
+  chatTypeSelect.value = '';
+  chatTypeHint.textContent = 'Detecting...';
+
+  chrome.runtime.sendMessage({ action: 'CLASSIFY_CHAT', data: capturedData }, function(response) {
+    // Ignore the result if there was a newer capture, or the user already chose a type.
+    if (id !== captureId || chatTypeSelect.value !== '') return;
+
+    if (response && response.success) {
+      showDetectedType(response.chatType);
+      log('Chat type: ' + chatTypeSelect.selectedOptions[0].text, 'ok');
+    } else {
+      chatTypeHint.textContent = '';
+      log('Could not detect the chat type: ' + ((response && response.error) || 'Unknown error'), 'err');
+      log('Choose one above, or transfer to try again', 'info');
+    }
+  });
+}
+
+function showDetectedType(chatType) {
+  chatTypeSelect.value = chatType;
+  chatTypeHint.textContent = 'Detected';
+}
+
+// Everything below shows AI output, so it only ever goes in through textContent.
+function el(tag, className, text) {
+  var node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 
 function row(label, value) {
-  return '<div class="m-row"><span class="m-label">' + label + '</span><span class="m-value">' + value + '</span></div>';
+  var div = el('div', 'm-row');
+  div.appendChild(el('span', 'm-label', label));
+  div.appendChild(el('span', 'm-value', value));
+  return div;
+}
+
+function badgeRow(label, items, badgeClass) {
+  var div = row(label, '');
+  items.forEach(function(item) {
+    div.lastChild.appendChild(el('span', 'm-badge ' + (badgeClass || ''), item));
+  });
+  return div;
+}
+
+function shorten(text, max) {
+  text = String(text || '');
+  return text.length > max ? text.slice(0, max) + '...' : text;
+}
+
+function stackOf(manifest) {
+  var stack = manifest.techStack || {};
+  return [].concat(stack.frontend || [], stack.backend || [], stack.database || []);
+}
+
+function renderManifestPreview(manifest) {
+  if (!manifest) {
+    manifestBox.replaceChildren(row('Status', 'Ready — check the chat type, then click Transfer'));
+    return;
+  }
+
+  var rows = [
+    row('Title', manifestTitle(manifest)),
+    row('Summary', shorten(manifest.summary, 120))
+  ];
+  function addList(label, items, toText, badgeClass) {
+    if (items && items.length) rows.push(badgeRow(label, items.map(toText), badgeClass));
+  }
+  function addText(label, text) {
+    if (text) rows.push(row(label, shorten(text, 100)));
+  }
+  function short(item) { return shorten(item, 60); }
+
+  if (manifest.chatType === 'learning') {
+    addText('Topic', manifest.topic);
+    addList('Explained', manifest.explained, function(e) { return short(e.concept); });
+    addList('Understood', manifest.understood, short, 'file');
+    addList('Doubts', manifest.openDoubts, short, 'error');
+    addList('Next', manifest.nextTopics, short);
+  } else if (manifest.chatType === 'research') {
+    addText('Topic', manifest.topic);
+    addList('Key points', manifest.keyPoints, function(k) { return short(k.point); });
+    addText('Draft', manifest.draft);
+    addList('Left to do', manifest.remaining, short);
+  } else if (manifest.chatType === 'general') {
+    addList('Questions', manifest.questions, function(q) { return short(q.question); });
+    addList('Unresolved', manifest.unresolved, short, 'error');
+  } else {
+    addText('Goal', manifest.goal);
+    addList('Stack', stackOf(manifest), String);
+    addList('Endpoints', manifest.apiEndpoints, function(e) { return e.method + ' ' + e.path; });
+    addList('Files', manifest.codeFiles, function(f) { return f.filename; }, 'file');
+    addList('Errors', manifest.errorsEncountered, function(e) { return shorten(e.error, 30); }, 'error');
+    addList('Done', manifest.completedFeatures, short, 'file');
+    addList('Next', manifest.nextSteps, short);
+    addText('Status', manifest.currentStatus);
+  }
+  manifestBox.replaceChildren.apply(manifestBox, rows);
 }
 
 copyBtn.addEventListener('click', function() {
@@ -198,30 +294,34 @@ copyBtn.addEventListener('click', function() {
 
 transferBtn.addEventListener('click', function() {
   if (!capturedData) return;
+  var target     = currentTarget; // the selection can change while the request runs
+  var targetText = targetName(target);
+  var chatType   = chatTypeSelect.value;
   transferBtn.disabled = true;
   document.getElementById('transferBtnContent').textContent = 'Parsing with AI...';
   setStatus('amber', 'Generating manifest...');
   setStep(2);
   log('Sending to backend...', 'info');
-  log('Target: ' + currentTarget, 'info');
+  log('Target: ' + targetText, 'info');
 
   chrome.runtime.sendMessage({
-    action: 'TRANSFER_TO_CLAUDE',
-    data:   capturedData,
-    target: currentTarget
+    action:   'TRANSFER_CONTEXT',
+    data:     capturedData,
+    target:   target,
+    chatType: chatType
   }, function(response) {
-    var targetName = currentTarget.charAt(0).toUpperCase() + currentTarget.slice(1);
-    document.getElementById('transferBtnContent').textContent = 'Transfer to ' + targetName;
+    document.getElementById('transferBtnContent').textContent = 'Transfer to ' + targetName(currentTarget);
     transferBtn.disabled = false;
 
     if (response && response.success) {
       currentManifest = response.manifest;
       renderManifestPreview(currentManifest);
+      if (chatTypeSelect.value === '') showDetectedType(currentManifest.chatType);
       setStep(3);
-      setStatus('green', 'Transferred to ' + targetName + '!');
+      setStatus('green', 'Transferred to ' + targetText + '!');
       log('Manifest generated', 'ok');
-      log('Opening ' + targetName + ' in new tab', 'ok');
-      saveToHistory(currentManifest, capturedData);
+      log('Opening ' + targetText + ' in new tab', 'ok');
+      saveToHistory(currentManifest, capturedData, target);
     } else {
       setStatus('red', 'Transfer failed');
       log('Error: ' + ((response && response.error) || 'Unknown error'), 'err');
@@ -232,22 +332,19 @@ transferBtn.addEventListener('click', function() {
   });
 });
 
-function saveToHistory(manifest, rawData) {
+function saveToHistory(manifest, rawData, target) {
   chrome.storage.local.get('relayai_history', function(data) {
     var history = data.relayai_history;
     if (!Array.isArray(history)) history = [];
     history.unshift({
       id: Date.now(),
-      projectName: manifest.projectName || 'Unnamed Project',
+      projectName: manifestTitle(manifest),
+      chatType: manifest.chatType,
       summary: (manifest.summary || '').slice(0,100),
-      stack: [].concat(
-        (manifest.techStack && manifest.techStack.frontend) || [],
-        (manifest.techStack && manifest.techStack.backend)  || [],
-        (manifest.techStack && manifest.techStack.database) || []
-      ),
+      stack: stackOf(manifest),
       messageCount: (rawData && rawData.messages) ? rawData.messages.length : 0,
       capturedAt: new Date().toISOString(),
-      target: currentTarget,
+      target: target,
       manifest: manifest
     });
     chrome.storage.local.set({ relayai_history: history.slice(0,20) });
@@ -256,41 +353,43 @@ function saveToHistory(manifest, rawData) {
 
 function renderHistory() {
   var list = document.getElementById('historyList');
-  list.innerHTML = '<div style="color:#444;font-size:11px;padding:4px 0;">Loading...</div>';
+  list.replaceChildren(el('div', 'empty-state', 'Loading...'));
   chrome.storage.local.get('relayai_history', function(data) {
     var history = data.relayai_history || [];
     if (!Array.isArray(history) || !history.length) {
-      list.innerHTML = '<div class="empty-state">No transfers yet.<br>Capture a conversation to get started.</div>';
+      list.replaceChildren(el('div', 'empty-state', 'No transfers yet. Capture a conversation to get started.'));
       return;
     }
 
-    list.innerHTML = '';
-    history.forEach(function(item) {
-      var div = document.createElement('div');
-      div.className = 'history-item';
-      div.innerHTML =
-        '<div class="hi-top"><span class="hi-name">' + item.projectName + '</span><span class="hi-time">' + timeAgo(item.capturedAt) + '</span></div>' +
-        '<div class="hi-stack">' + (item.stack||[]).slice(0,5).join(' · ') + ' · ' + (item.messageCount||0) + ' msgs</div>' +
-        '<div class="hi-summary" style="font-size:10.5px;color:#555;margin-top:3px;">' + (item.summary||'') + '</div>' +
-        '<div class="hi-actions">' +
-          '<button class="hi-btn" data-action="retransfer" data-id="' + item.id + '">Re-transfer</button>' +
-          '<button class="hi-btn" data-action="copy"       data-id="' + item.id + '">Copy</button>' +
-          '<button class="hi-btn" data-action="delete"     data-id="' + item.id + '" style="color:#f87171">Delete</button>' +
-        '</div>';
-
-      div.querySelectorAll('.hi-btn').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-          var action = btn.dataset.action;
-          var id     = parseInt(btn.dataset.id);
-          if (action === 'retransfer') retransfer(id);
-          if (action === 'copy')       copyHistoryItem(id);
-          if (action === 'delete')     deleteHistoryItem(id);
-        });
-      });
-
-      list.appendChild(div);
-    });
+    list.replaceChildren.apply(list, history.map(historyItem));
   });
+}
+
+function historyItem(item) {
+  var div = el('div', 'history-item');
+
+  var top = el('div', 'hi-top');
+  top.appendChild(el('span', 'hi-name', item.projectName));
+  top.appendChild(el('span', 'hi-time', timeAgo(item.capturedAt)));
+  div.appendChild(top);
+
+  var type = CHAT_TYPES.find(function(t) { return t.id && t.id === item.chatType; });
+  var details = (type ? [type.name] : []).concat((item.stack || []).slice(0, 5), (item.messageCount || 0) + ' msgs');
+  div.appendChild(el('div', 'hi-stack', details.join(' · ')));
+  div.appendChild(el('div', 'hi-summary', item.summary || ''));
+
+  var actions = el('div', 'hi-actions');
+  function addAction(label, className, onClick) {
+    var btn = el('button', className, label);
+    btn.addEventListener('click', function() { onClick(item.id); });
+    actions.appendChild(btn);
+  }
+  addAction('Re-transfer', 'hi-btn', retransfer);
+  addAction('Copy', 'hi-btn', copyHistoryItem);
+  addAction('Delete', 'hi-btn danger', deleteHistoryItem);
+  div.appendChild(actions);
+
+  return div;
 }
 
 function retransfer(id) {
@@ -339,5 +438,6 @@ document.getElementById('tab-history').addEventListener('click', function() {
 });
 
 document.getElementById('clearHistoryBtn').addEventListener('click', function() {
-  chrome.storage.local.set({ relayai_history: [] }, renderHistory);
+  // pendingManifest is a copy of the last summary that older versions saved.
+  chrome.storage.local.remove(['relayai_history', 'pendingManifest'], renderHistory);
 });
