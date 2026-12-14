@@ -1,4 +1,4 @@
-const { CHAT_TYPES } = require('./chatTypes');
+const { CHAT_TYPES } = require('../shared/summarizer');
 
 // Long chats are trimmed before they reach Gemini; this only stops absurd requests.
 const MAX_MESSAGES = 2000;

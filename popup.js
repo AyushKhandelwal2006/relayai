@@ -25,7 +25,7 @@ var SUPPORTED_SOURCES = {
   'claude.ai':             { id: 'claude',     name: 'Claude'     }
 };
 
-// The ids match relayai-backend/utils/chatTypes.js. An empty value lets the server decide.
+// The ids match CHAT_TYPES in relayai-backend/shared/summarizer.js. An empty value lets the AI decide.
 var CHAT_TYPES = [
   { id: '',         name: 'Detect automatically' },
   { id: 'coding',   name: 'Coding project'       },
@@ -301,7 +301,7 @@ transferBtn.addEventListener('click', function() {
   document.getElementById('transferBtnContent').textContent = 'Parsing with AI...';
   setStatus('amber', 'Generating manifest...');
   setStep(2);
-  log('Sending to backend...', 'info');
+  log('Sending to ' + (savedSettings ? PROVIDERS[savedSettings.provider].name : 'the RelayAI server') + '...', 'info');
   log('Target: ' + targetText, 'info');
 
   chrome.runtime.sendMessage({
@@ -325,8 +325,8 @@ transferBtn.addEventListener('click', function() {
     } else {
       setStatus('red', 'Transfer failed');
       log('Error: ' + ((response && response.error) || 'Unknown error'), 'err');
-      if (response && response.error && response.error.includes('fetch')) {
-        log('Make sure backend is running: node server.js', 'info');
+      if (!savedSettings && response && response.error && response.error.includes('fetch')) {
+        log('The RelayAI server could not be reached', 'info');
       }
     }
   });
@@ -422,22 +422,148 @@ function timeAgo(iso) {
   return 'just now';
 }
 
-document.getElementById('tab-transfer').addEventListener('click', function() {
-  document.querySelectorAll('.page').forEach(function(p) { p.classList.remove('active'); });
-  document.querySelectorAll('.tab').forEach(function(t)  { t.classList.remove('active'); });
-  document.getElementById('page-transfer').classList.add('active');
-  document.getElementById('tab-transfer').classList.add('active');
-});
+function showTab(name) {
+  document.querySelectorAll('.page').forEach(function(p) { p.classList.toggle('active', p.id === 'page-' + name); });
+  document.querySelectorAll('.tab').forEach(function(t)  { t.classList.toggle('active', t.id === 'tab-' + name); });
+}
 
+document.getElementById('tab-transfer').addEventListener('click', function() { showTab('transfer'); });
+document.getElementById('tab-settings').addEventListener('click', function() { showTab('settings'); });
 document.getElementById('tab-history').addEventListener('click', function() {
-  document.querySelectorAll('.page').forEach(function(p) { p.classList.remove('active'); });
-  document.querySelectorAll('.tab').forEach(function(t)  { t.classList.remove('active'); });
-  document.getElementById('page-history').classList.add('active');
-  document.getElementById('tab-history').classList.add('active');
+  showTab('history');
   renderHistory();
 });
 
 document.getElementById('clearHistoryBtn').addEventListener('click', function() {
   // pendingManifest is a copy of the last summary that older versions saved.
   chrome.storage.local.remove(['relayai_history', 'pendingManifest'], renderHistory);
+});
+
+// ── Settings: use my own API key ───────────────────────
+var savedSettings  = null; // what is in storage; null means our server is used
+var providerSelect = document.getElementById('providerSelect');
+var baseUrlInput   = document.getElementById('baseUrlInput');
+var apiKeyInput    = document.getElementById('apiKeyInput');
+var modelInput     = document.getElementById('modelInput');
+var settingsStatus = document.getElementById('settingsStatus');
+var testKeyBtn     = document.getElementById('testKeyBtn');
+var removeKeyBtn   = document.getElementById('removeKeyBtn');
+
+Object.keys(PROVIDERS).forEach(function(id) {
+  providerSelect.add(new Option(PROVIDERS[id].name, id));
+});
+
+chrome.storage.local.get(['relayai_provider', 'relayai_provider_draft'], function(data) {
+  applySaved(data.relayai_provider || null);
+  if (data.relayai_provider_draft) restoreDraft(data.relayai_provider_draft);
+  if (!savedSettings) chrome.runtime.sendMessage({ action: 'WAKE_SERVER' });
+});
+
+function applySaved(settings) {
+  savedSettings = settings;
+  providerSelect.value = settings ? settings.provider : 'gemini';
+  removeKeyBtn.hidden = !settings;
+  document.getElementById('modeText').textContent = 'RelayAI v2.0 · Using ' + aiName();
+  renderProviderFields();
+}
+
+function aiName() {
+  if (!savedSettings) return 'the RelayAI server';
+  return savedSettings.provider === 'custom' ? 'your custom provider' : 'your ' + PROVIDERS[savedSettings.provider].name + ' key';
+}
+
+// Fills the form for the selected provider, with the saved values if it is the saved one.
+function renderProviderFields() {
+  var provider = PROVIDERS[providerSelect.value];
+  var isCustom = providerSelect.value === 'custom';
+  var saved = savedSettings && savedSettings.provider === providerSelect.value ? savedSettings : {};
+
+  document.getElementById('baseUrlField').hidden = !isCustom;
+  document.getElementById('apiKeyLabel').textContent = isCustom ? 'API key (leave empty if not needed)' : 'API key';
+  var keyLink = document.getElementById('keyLink');
+  keyLink.hidden = !provider.keyUrl;
+  if (provider.keyUrl) keyLink.href = provider.keyUrl;
+
+  baseUrlInput.value = saved.baseUrl || '';
+  apiKeyInput.value = saved.apiKey || '';
+  modelInput.value = saved.model || provider.defaultModel;
+  document.getElementById('modelList').replaceChildren.apply(document.getElementById('modelList'),
+    provider.models.map(function(m) { return new Option(m, m); }));
+  showSettingsStatus('');
+}
+
+function showSettingsStatus(text, type) {
+  settingsStatus.className = 'settings-status ' + (type || '');
+  settingsStatus.textContent = text;
+}
+
+// Reads the form and passes valid settings to use(). Chrome asks before the extension may call a custom server.
+function withFormSettings(use) {
+  var settings;
+  try {
+    settings = cleanSettings({
+      provider: providerSelect.value,
+      apiKey:   apiKeyInput.value,
+      model:    modelInput.value,
+      baseUrl:  baseUrlInput.value
+    });
+  } catch (err) {
+    showSettingsStatus(err.message, 'err');
+    return;
+  }
+  if (settings.provider !== 'custom') { use(settings); return; }
+
+  // Chrome's prompt can close the popup, so keep what was typed until it is answered.
+  chrome.storage.local.set({ relayai_provider_draft: settings });
+  // Must run directly in the click, or Chrome refuses to show its prompt.
+  chrome.permissions.request({ origins: [new URL(settings.baseUrl).origin + '/*'] }, function(granted) {
+    chrome.storage.local.remove('relayai_provider_draft');
+    if (granted) use(settings);
+    else showSettingsStatus('RelayAI needs permission to contact that server.', 'err');
+  });
+}
+
+function restoreDraft(draft) {
+  chrome.storage.local.remove('relayai_provider_draft');
+  providerSelect.value = draft.provider;
+  renderProviderFields();
+  baseUrlInput.value = draft.baseUrl;
+  apiKeyInput.value = draft.apiKey;
+  modelInput.value = draft.model;
+  showSettingsStatus('Not saved yet. Click Test key or Save to continue.');
+  showTab('settings');
+}
+
+providerSelect.addEventListener('change', renderProviderFields);
+
+testKeyBtn.addEventListener('click', function() {
+  withFormSettings(function(settings) {
+    testKeyBtn.disabled = true;
+    showSettingsStatus('Testing...');
+    sendPrompt('Reply with this JSON and nothing else: {"ok": true}', Object.assign({ timeoutMs: 30000 }, settings)).then(function() {
+      showSettingsStatus('The key works with ' + settings.model + '.', 'ok');
+    }, function(err) {
+      showSettingsStatus(err.message, 'err');
+    }).finally(function() {
+      testKeyBtn.disabled = false;
+    });
+  });
+});
+
+document.getElementById('settingsForm').addEventListener('submit', function(event) {
+  event.preventDefault();
+  withFormSettings(function(settings) {
+    chrome.storage.local.set({ relayai_provider: settings }, function() {
+      applySaved(settings);
+      showSettingsStatus('Saved. RelayAI now uses ' + aiName() + '.', 'ok');
+    });
+  });
+});
+
+removeKeyBtn.addEventListener('click', function() {
+  chrome.storage.local.remove('relayai_provider', function() {
+    applySaved(null);
+    showSettingsStatus('Key removed. RelayAI now uses its own server.', 'ok');
+    chrome.runtime.sendMessage({ action: 'WAKE_SERVER' });
+  });
 });

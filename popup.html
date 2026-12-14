@@ -53,6 +53,16 @@
     .type-row label{font-size:10px;color:#888;letter-spacing:.5px;flex-shrink:0;}
     .type-row select{flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid #2a2a2a;background:#111;color:#e8e8e8;font:inherit;font-size:12px;color-scheme:dark;}
     .type-hint{font-size:10px;color:#888;flex-shrink:0;}
+    .intro{font-size:11.5px;color:#999;line-height:1.5;margin-bottom:12px;}
+    .field{margin-bottom:10px;}
+    .field-top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px;}
+    .field label{font-size:11px;color:#aaa;}
+    .field a{font-size:11px;color:#a78bfa;}
+    .field select,.field input{width:100%;padding:8px 10px;border-radius:7px;border:1px solid #2a2a2a;background:#111;color:#e8e8e8;font:inherit;font-size:12px;color-scheme:dark;}
+    .btn-row{display:flex;gap:8px;}
+    .settings-status{font-size:11.5px;line-height:1.5;color:#aaa;min-height:18px;margin-bottom:8px;overflow-wrap:anywhere;}
+    .settings-status.ok{color:#4ade80;}
+    .settings-status.err{color:#f87171;}
     .log{background:#0d0d0d;border:1px solid #1a1a1a;border-radius:8px;padding:8px 10px;font-size:11px;font-family:'SF Mono','Fira Code',monospace;color:#555;height:46px;overflow-y:auto;margin-bottom:10px;line-height:1.7;}
     .log .ok{color:#4ade80;}
     .log .err{color:#f87171;}
@@ -70,7 +80,7 @@
     .hi-btn.danger{color:#f87171;}
     .empty-state{text-align:center;padding:24px;color:#444;font-size:12px;}
     .footer{padding:8px 16px;border-top:1px solid #111;display:flex;justify-content:space-between;align-items:center;}
-    .footer-text{font-size:10px;color:#333;}
+    .footer-text{font-size:10px;color:#777;}
     .clear-btn{font-size:10px;color:#444;background:none;border:none;cursor:pointer;padding:2px 6px;}
     .clear-btn:hover{color:#888;}
   </style>
@@ -85,6 +95,7 @@
   <div class="tab-bar">
     <button class="tab active" id="tab-transfer">Transfer</button>
     <button class="tab" id="tab-history">History</button>
+    <button class="tab" id="tab-settings">Settings</button>
   </div>
 </div>
 
@@ -134,12 +145,45 @@
   <div id="historyList"></div>
 </div>
 
+<div class="page" id="page-settings">
+  <form id="settingsForm">
+    <p class="intro"><strong>Use my own API key.</strong> Your chats go straight to the provider you pick, not to the RelayAI server. The key stays in this browser.</p>
+    <div class="field">
+      <div class="field-top"><label for="providerSelect">Provider</label></div>
+      <select id="providerSelect"></select>
+    </div>
+    <div class="field" id="baseUrlField" hidden>
+      <div class="field-top"><label for="baseUrlInput">Base URL</label></div>
+      <input id="baseUrlInput" placeholder="https://example.com/v1" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="field">
+      <div class="field-top">
+        <label for="apiKeyInput" id="apiKeyLabel">API key</label>
+        <a id="keyLink" target="_blank" rel="noopener">Get a key</a>
+      </div>
+      <input id="apiKeyInput" type="password" autocomplete="off" />
+    </div>
+    <div class="field">
+      <div class="field-top"><label for="modelInput">Model (choose or type)</label></div>
+      <input id="modelInput" list="modelList" autocomplete="off" spellcheck="false" />
+      <datalist id="modelList"></datalist>
+    </div>
+    <div class="settings-status" id="settingsStatus" role="status"></div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost" id="testKeyBtn">Test key</button>
+      <button type="submit" class="btn btn-primary">Save</button>
+    </div>
+    <button type="button" class="btn btn-ghost" id="removeKeyBtn" hidden>Remove key and use the RelayAI server</button>
+  </form>
+</div>
+
 <div class="footer">
-  <span class="footer-text">RelayAI v2.0</span>
+  <span class="footer-text" id="modeText">RelayAI v2.0</span>
   <button class="clear-btn" id="clearHistoryBtn">Clear history</button>
 </div>
 
 <script src="prompt-builder.js"></script>
+<script src="providers.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

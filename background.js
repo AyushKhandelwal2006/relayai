@@ -1,4 +1,4 @@
-importScripts('prompt-builder.js');
+importScripts('prompt-builder.js', 'providers.js', 'relayai-backend/shared/summarizer.js');
 
 // config.js is gitignored because it holds the token, so it can be missing.
 try {
@@ -6,6 +6,9 @@ try {
 } catch (err) {
   console.error('[RelayAI] Could not load config.js:', err);
 }
+
+// By default, content scripts on the AI sites could read the user's API key from storage.
+chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 
 // AI sites and their proxies reject long URLs, typically somewhere past 8KB.
 var MAX_PROMPT_URL_LENGTH = 6000;
@@ -37,8 +40,8 @@ chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
   }
 
   if (message.action === 'CLASSIFY_CHAT') {
-    callBackend('/api/classify-chat', { messages: message.data.messages }).then(function(json) {
-      sendResponse({ success: true, chatType: json.chatType });
+    classifyChat(message.data.messages).then(function(chatType) {
+      sendResponse({ success: true, chatType: chatType });
     }).catch(function(err) {
       sendResponse({ success: false, error: err.message });
     });
@@ -50,10 +53,41 @@ chrome.runtime.onMessage.addListener(function(message, sender, sendResponse) {
     return true;
   }
 
+  if (message.action === 'WAKE_SERVER') {
+    wakeServer();
+  }
+
   if (message.action === 'RETRANSFER_MANIFEST') {
     openTarget(message.target || 'claude', buildPrompt(message.manifest));
   }
 });
+
+// ── Summarizing: the user's own key, or our server ─────
+// Returns a function that sends a prompt with the user's key, or null when no key is set.
+async function getOwnAi() {
+  var settings = (await chrome.storage.local.get('relayai_provider')).relayai_provider;
+  if (!settings) return null;
+  return function(prompt) { return sendPrompt(prompt, settings); };
+}
+
+async function classifyChat(messages) {
+  var ownAi = await getOwnAi();
+  // One attempt only: someone is waiting, and the transfer can still classify later.
+  if (ownAi) return RelaySummarizer.classifyConversation(ownAi, messages, { maxAttempts: 1 });
+  return (await callBackend('/api/classify-chat', { messages: messages })).chatType;
+}
+
+async function summarizeChat(messages, transfer) {
+  var ownAi = await getOwnAi();
+  if (ownAi) return RelaySummarizer.summarizeConversation(ownAi, messages, transfer);
+  return (await callBackend('/api/parse-context', Object.assign({ messages: messages }, transfer))).manifest;
+}
+
+// Render stops idle servers, and starting one takes a while. This starts it before it's needed.
+async function wakeServer() {
+  if (typeof RELAY_CONFIG === 'undefined' || await getOwnAi()) return;
+  fetch(RELAY_CONFIG.backendUrl.replace(/\/$/, '') + '/health').catch(function() {});
+}
 
 async function callBackend(path, body) {
   if (typeof RELAY_CONFIG === 'undefined' || !RELAY_CONFIG.token) {
@@ -77,13 +111,11 @@ async function callBackend(path, body) {
 async function handleTransfer(message, sendResponse) {
   var manifest;
   try {
-    var json = await callBackend('/api/parse-context', {
-      messages: message.data.messages,
+    manifest = await summarizeChat(message.data.messages, {
       source:   message.data.source,
       target:   message.target,
       chatType: message.chatType || undefined
     });
-    manifest = json.manifest;
   } catch (err) {
     console.error('[RelayAI] Transfer failed:', err);
     sendResponse({ success: false, error: err.message });

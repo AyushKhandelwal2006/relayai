@@ -65,6 +65,12 @@ test('rejects requests without the right token', async () => {
   assert.equal(prompts.length, 0);
 });
 
+test('/health answers without a token, so the popup can wake the server', async () => {
+  const res = await fetch(baseUrl + '/health');
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).status, 'ok');
+});
+
 test('CORS allows only the extension origin', async () => {
   const preflight = async (origin) => {
     const res = await fetch(baseUrl + '/api/parse-context', {
@@ -226,7 +232,7 @@ test('the raw reply is logged when parsing fails, except in production', async (
 
   assert.match(await logged(), /const secret/);
   const production = await logged('production');
-  assert.match(production, /MAX_TOKENS/);
+  assert.match(production, /Cut off: true/);
   assert.doesNotMatch(production, /const secret/);
 });
 
