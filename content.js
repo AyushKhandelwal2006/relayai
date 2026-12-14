@@ -68,25 +68,99 @@ function buildResult(messages, platform) {
 // ── ChatGPT scraper ────────────────────────────────────
 function scrapeChatGPT() {
   var messages = [];
+  var usingTurnFallback = false;
 
   // Strategy 1: data-message-author-role
   var turns = document.querySelectorAll('[data-message-author-role]');
 
-  // Strategy 2: article tags
+  // Strategy 2: ChatGPT conversation-turn wrappers
   if (turns.length === 0) {
-    turns = document.querySelectorAll('article[data-testid]');
+    turns = document.querySelectorAll('[data-testid^="conversation-turn-"]');
+    usingTurnFallback = turns.length > 0;
   }
 
   if (turns.length === 0) {
-    throw new Error('No ChatGPT messages found. Make sure a conversation is open.');
+    return scrapeChatGPTTranscript();
   }
 
-  turns.forEach(function(turn) {
-    var role = turn.getAttribute('data-message-author-role') || 'user';
-    var contentEl = turn.querySelector('.markdown, [class*="prose"], [class*="markdown"]') || turn;
+  turns.forEach(function(turn, index) {
+    var roleEl = turn.matches('[data-message-author-role]')
+      ? turn
+      : turn.querySelector('[data-message-author-role]');
+    var role = (roleEl && roleEl.getAttribute('data-message-author-role')) ||
+      turn.getAttribute('data-message-author-role');
+    if (!role && usingTurnFallback) {
+      var marker = (turn.getAttribute('data-testid') || '') + ' ' + (turn.className || '');
+      if (/user|human/i.test(marker)) role = 'user';
+      else if (/assistant|model/i.test(marker)) role = 'assistant';
+      else role = index % 2 === 0 ? 'user' : 'assistant';
+    }
+    if (!role) return;
+
+    var contentEl = roleEl || turn;
+    contentEl = contentEl.querySelector('.markdown, [class*="prose"], [class*="markdown"]') || contentEl;
     var codeBlocks = extractCodeBlocks(contentEl);
     var text = cleanText(contentEl);
     if (text || codeBlocks.length > 0) {
+      messages.push({ role: role, text: text, codeBlocks: codeBlocks });
+    }
+  });
+
+  return buildResult(messages, 'chatgpt');
+}
+
+function scrapeChatGPTTranscript() {
+  var transcript = document.querySelector('.thread-scroll-container');
+  if (!transcript) {
+    throw new Error('Could not find the ChatGPT conversation transcript. Reload the page and try again.');
+  }
+
+  var blocks = [];
+  var seen = new Set();
+  var walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT);
+  var node;
+
+  while ((node = walker.nextNode())) {
+    if (!node.textContent.trim()) continue;
+
+    var element = node.parentElement;
+    if (!element || element.closest('button, [role="button"], [role="status"], [role="textbox"], textarea, input')) continue;
+
+    var block = element.closest('p, li, pre, blockquote, h1, h2, h3, h4, h5, h6, div') || element;
+    if (!seen.has(block)) {
+      seen.add(block);
+      blocks.push(block);
+    }
+  }
+
+  var messages = [];
+  var transcriptRect = transcript.getBoundingClientRect();
+
+  blocks.forEach(function(block) {
+    var codeBlocks = extractCodeBlocks(block);
+    var text = cleanText(block);
+    if (!text && codeBlocks.length === 0) return;
+
+    var marker = (block.getAttribute('data-message-author-role') || '') + ' ' +
+      (typeof block.className === 'string' ? block.className : '');
+    var role;
+    if (/user|human/i.test(marker)) {
+      role = 'user';
+    } else if (/assistant|model/i.test(marker)) {
+      role = 'assistant';
+    } else {
+      // ChatGPT's current transcript layout distinguishes user bubbles by their right-side alignment.
+      var blockRect = block.getBoundingClientRect();
+      role = blockRect.left > transcriptRect.left + transcriptRect.width * 0.35
+        ? 'user'
+        : 'assistant';
+    }
+
+    var previous = messages[messages.length - 1];
+    if (previous && previous.role === role) {
+      if (text) previous.text = previous.text ? previous.text + '\n' + text : text;
+      previous.codeBlocks = previous.codeBlocks.concat(codeBlocks);
+    } else {
       messages.push({ role: role, text: text, codeBlocks: codeBlocks });
     }
   });
