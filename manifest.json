@@ -18,6 +18,7 @@
     "https://copilot.microsoft.com/*",
     "https://www.perplexity.ai/*",
     "https://claude.ai/*",
+    "https://relayai-u8bk.onrender.com/*",
     "http://localhost:3000/*"
   ],
   "background": {
